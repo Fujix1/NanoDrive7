@@ -1,13 +1,13 @@
 # NDSIF 汎用API仕様
 
 文書版: 1.0 / RC1
-更新日: 2026-10-29
+更新日: 2026-11-20
 対象: 音源レジスタ通信のホスト・受信機
 策定対象: 正式v1、未成立。wire版の候補値: `01`
 
 本書は製品・MCU・クロック生成IC・USBドライバー・搭載スロットに依存しないv1リリース候補を記載する。音源書き込みの要求IDはVGM準拠とし、全レジスタ書き込みを無応答BURSTに統一する。個別ファームウェア・codecの対応状況は、その実装の資料で示す。
 
-第1～8節は既存API revision 39のwire形式を維持する。第9節はND6で実装・実機検証したYM2612時間付きDAC revision 40/profile 1のRC仕様であり、対応は能力照会で確認する。文書の整理によって既存payloadを変更しない。
+第1～8節は既存API revision 39のwire形式を維持する。第9節はND6 / ND6.1が実装するYM2612時間付きDAC profile 1 / revision 40のRC仕様。第10節はND6 / ND6.1に実装済みの任意拡張であるライブDAC profile 2 / revision 1と順序付きライブ profile 3 / revision 5を記載する。
 
 ## 1. フレーム
 
@@ -62,6 +62,17 @@ CRCの対象はmagic先頭からpayload末尾まで。poly=`1021`、init=`FFFF`�
 | `11` | AUDIO_EVENT、任意プロファイル | `00` | 第8節 |
 | `12` | AUDIO_START、任意プロファイル | `00` | 第8節 |
 | `13` | AUDIO_STATUS、任意プロファイル | `01` | 第8節 |
+| `18` | GET_DAC_CAPABILITIES、任意プロファイル | `01` | 第9節 |
+| `19` | DAC_DATA、任意プロファイル | `00` | 第9節 |
+| `1A` | DAC_START、任意プロファイル | `01` | 第9節 |
+| `1B` | DAC_END、任意プロファイル | `00` | 第9節 |
+| `1C` | DAC_STATUS、任意プロファイル | `01` | 第9節 |
+| `1D` | REGISTER_EVENT、任意プロファイル | `00` | 第9節 |
+| `1E` | GET_LIVE_DAC_CAPABILITIES、任意機能・草案 | `01` | offset:u16、第10節 |
+| `1F` | LIVE_DAC_DATA、任意機能・草案 | `00` | profile:u8 + write_id:u8 + instance:u8 + records、第10節 |
+| `21` | GET_ORDERED_LIVE_CAPABILITIES、任意機能・草案 | `01` | 空、第10.4節 |
+| `22` | ORDERED_LIVE_DATA、任意機能・草案 | `00` | profile:u8 + sequence:u32 + records、第10.4節 |
+| `23` | GET_ORDERED_LIVE_STATUS、任意機能・草案 | `01` | 空、第10.4節 |
 | VGMの音源要求ID | WRITE_* | `00`のみ | instance:u8 + page:u8 + register_pairs または chip_bytes |
 
 応答付き制御のpayload先頭はstatus:u8。`00` はソフトウェア処理完了、`01` は要求・引数・機能を拒否したことを示す。拒否応答はstatusだけを返す。完了は物理I/Oの読戻しや発音完了を保証しない。
@@ -180,7 +191,9 @@ OPL1の3,579,545Hzを物理OPL3で鳴らす場合、ホストはwrite_id=`5B` / 
 
 未対応ID・個体、Hz=0、互換割り当てなし、実現できない設定、倍率計算のu32オーバーフローは適用しない。要求がmessage_type=`01`なら拒否を返し、`00`なら無応答。任意Hzの厳密な実現やクロック読戻しは保証しない。共有する物理音源・クロックには最後の設定が効くため、受信機は共有の制約を明示する。
 
-## 7. GET_CAPABILITIES (`05`)（問い合わせ形式の草案）
+## 7. GET_CAPABILITIES (`05`)
+
+ND7（共通コアrevision 40）は以下の照会形式を実装している。応答には即時BURSTに対応する10件の能力エントリーと各エントリーのクロック能力、SET_OUTPUT_VOLUME対応を含む。data_capacityとevent_capacityはともに0を返す。
 
 要求payloadはoffset:u16。最初は0。成功応答は次の形式。
 
@@ -222,9 +235,18 @@ fixed_clock_hzは現在値の読戻しではなく固定ハードウェアの入
 固定ハードではホストはSET_CHIP_CLOCKを送らず、曲の要求Hzとの不一致を表示して利用を中止するか、明示的に対応した上流の変換処理を使う。
 ストリームのSTART/kind=1でも、受信機は固定ハードで実現不能な周波数変更を適用しない。
 
-既存API revision 39のentryは上記の9 byte形式とする。文書版0.40でもこの形式、wire版の候補値01、API文字列1.0は変更しない。
+能力entryはrevision 39で定義した9 byte形式。revision 40でもこの形式を使用する。
 
-control_features bit0はSET_OUTPUT_VOLUMEの対応を示す。bit1はrevision 40で第9節の `18` 問い合わせ対応を示す。revision 39ではbit1は予約。その他のbitは予約。max_payloadはこの版では256以下。data_capacityはストリームの未供給byte容量、event_capacityは未実行のレジスタ組等の件数。対応しない機能の容量は0。複数ストリームの個別容量が異なる場合の詳細通知は今後の拡張事項で、共通値は全対応ストリームで使用できる保守的な上限とする。
+control_featuresは次の対応を表す。ND6 / ND6.1ではbit1・bit2・bit3を通知し、出力音量制御に対応する構成ではbit0も通知する。ND7・ND8の現行実装はbit0を通知する。
+
+| bit | 対応要求 |
+| --- | --- |
+| 0 | SET_OUTPUT_VOLUME、`03` |
+| 1 | 時間付きDAC profile 1の能力照会、`18`（第9節） |
+| 2 | ライブDAC profile 2の能力照会、`1E`（第10.1節） |
+| 3 | 順序付きライブ profile 3の能力照会、`21`（第10.4節） |
+
+その他のbitは予約。max_payloadはこの版では256以下。data_capacityはストリームの未供給byte容量、event_capacityは未実行のレジスタ組等の件数。対応しない機能の容量は0。複数ストリームの個別容量が異なる場合は、共通値に全対応ストリームで使用できる保守的な上限を示す。第9・10節のキュー容量は各プロファイルの能力照会で取得する。
 
 ページ0・1・2を持つ音源は、同じwrite_id・instanceについて各pageを別entryで示す。別IDにも対応する場合はその別IDも示す。この一覧は物理スロットを固定しない。変更可能な周波数の一覧・許容近似・共有関係の詳細な表現形式は別途定義する。
 
@@ -327,7 +349,75 @@ VGMのbank参照やDACストリームの展開・開始時の整理はホスト�
 
 一般の時間付きプロファイルや複数受信機の同期は未定義であり、このYM2612プロファイルから任意の音源・個体への対応を推測しない。
 
-## 10. 予約と拡張
+## 10. YM2612 ライブDACプロファイル（v1追加草案）
+
+profile 2はMAME等が逐次生成するDACデータを扱う任意拡張。ND6 / ND6.1の現行実装は `profile=02`、`profile_revision=01`、`1E` / `1F` に対応する。固定量の先行キャッシュや定期的な無音・待ちの供給を要求しない。順序付きprofile 3は第10.4節を参照する。
+
+第9節のVGM向け `profile=01` は従来どおり、位置・先行供給・START・供給不足時のfaultを使用する。ライブ `profile=02` は独立した任意機能であり、その挙動を変更しない。ホストは両者の対応を個別に確認し、同じ物理YM2612を同時に両プロファイルへ割り当てない。
+
+### 10.1. 能力照会
+
+ホストはGET_CAPABILITIESのcontrol_features bit2を確認した上で、`1E GET_LIVE_DAC_CAPABILITIES` をmessage_type=`01`、payload `offset:u16` で問い合わせる。初回offsetは0。成功応答の整数はlittle-endianで次の形式とする。
+
+```text
+status:u8 + profile:u8 + profile_revision:u8 + ticks_per_second:u32
+ + record_capacity:u32 + max_records:u8 + next_offset:u16 + entry_count:u8
+ + entries[entry_count]
+entry = write_id:u8 + instance:u8
+```
+
+固定部分は15 byte、entryは2 byte、256 byte上限で最大120 entry。`profile=02`、この草案の `profile_revision=01`、`ticks_per_second=44100`。capacityは1以上の受信機のライブDACキューのレコード数であり、現在の空き数ではない。`max_records` は1以上かつ `min(record_capacity, 50, floor((max_payload-3)/5))` 以下。`next_offset=FFFF` は終端、それ以外は次に問い合わせるoffset。範囲外offsetは拒否し、ホストは終端まで取得して循環・重複・不正長・非対応のprofileやrevisionを拒否する。対応対象は `write_id=52` のYM2612 / YM3438と明示instanceの組とし、即時 `52` の存在だけからライブDAC対応を推測しない。
+
+### 10.2. LIVE_DAC_DATA (`1F`)
+
+message_type=`00`、応答なし。最初に受理されたフレームで対象のライブ再生を開始し、明示STARTや最小先行量を要求しない。
+
+```text
+profile:u8 = 02 + write_id:u8 = 52 + instance:u8
+ + (wait_ticks:u32 + value:u8)[1..max_records]
+```
+
+各 `value` はYM2612 / YM3438のpage 0・`$2A` に書く8 bit DAC値。`wait_ticks` は**前のDAC値からこの値まで**の間隔であり、44,100 tick/秒のu32とする。ホストが送る最初のDAC値のwaitは0とし、0 waitと繰り返し値も省略せず順番に実行する。最初のフレームが失われた場合など、受信機に前の値がないときは、最初に受理した値のwaitを経過済みとして速やかに実行する。ホストは直前のDAC書き込みの元時刻と今回の元時刻との差を量子化し、時刻の逆行やu32に収まらない間隔を検出したら勝手に周回させず、利用を中止またはRESETから開始し直す。
+
+例: 最初に `$2A ← 80`、4 tick後に `$2A ← 84` を送るpayloadは `02 52 00 00 00 00 00 80 04 00 00 00 84`。これは順序を示す例で、単独の転送境界やUSBパケット境界を音の時刻とはみなさない。
+
+受信機は受理済みDAC値を順に処理する。前の値の物理書き込みから指定wait以上が既に経過してから次の値が到着した場合は、その値を可能な限り速やかに書き、到着後に同じwaitをもう一度加えない。まだwaitが経過していなければ残りを待つ。受信・処理が遅れたことを理由に後続の値をまとめて書いて間隔を意図的に圧縮しない。実行間隔はOS・通信・I/O遅延を含むため、物理端子上の精度を保証しない。
+
+### 10.3. 空き・満杯とFM書き込み
+
+キューが空になった場合、受信機は最後のDAC値を保持して次の入力を待つ。空であることだけをunderflow fault、音源リセット、停止または再初期化の理由にしない。次の受理データで自動的に処理を続ける。データが生成・供給されない期間の音や実時間とのずれは、送信側と利用条件に依存する。
+
+満杯時はフレーム全体を受理せず破棄し、すでに受理したキューとライブモードを維持する。応答・fault・自動リセットは発生させない。未対応対象・不正長・不正なprofile等もフレーム全体を破棄する。`1F` はACK・重複排除・自動再送を提供せず、破棄をホストが検知できるとは限らない。容量・処理速度と送信量の釣り合いを確認するのはホストの責務であり、診断カウンター等は本草案では必須としない。取りこぼし後のウェイトは受信された列で解釈され、元の音の再現は保証されない。
+
+FMレジスタおよびDAC有効切替 `$2B` は対応する即時 `52` / `53` BURSTで送れる。FMへの時刻指定やライブDACとFMの同時刻順序・固定遅延は保証しない。共有物理バスの操作は破損しないよう直列化する。ライブ中に通常 `52` で `$2A` を混在させない。`$2B` の即時切替と待機中のDAC値との前後関係は、ホストが必要な場合に制御する。
+
+RESETはライブモードとキュー、前のDAC時刻を初期化する。以後の最初のwaitは0。プロファイル切り替えはRESET後に行い、既存 `19`～`1D` とライブ `1F` を同じ物理音源に混在させない。切断時の自動ミュートや再開は受信機の実装に依存する。
+
+### 10.4. 順序付きライブ YM2612（profile 3 / 追加草案）
+
+ND6 / ND6.1の現行実装はprofile 3 / revision 5に対応する。FM、DAC、`$2B`、対応するPSGの書き込みを同じ時間軸とFIFOで実行する。GET_CAPABILITIESのcontrol_features bit3と `21` で対応を確認し、プロファイルの切り替えにはRESETを使う。
+
+`21` はtype `01`、空payload。成功時はstatusの後に `profile:u8=03 + revision:u8 + ticks_per_second:u32 + capacity:u16 + max_records:u8` を返す。現行ND6 / ND6.1の値はrevision `05`、44,100 ticks/s、512レコード、最大100レコード/フレーム。`max_records` は1～`min(capacity,100,floor((max_payload-5)/2))`。可変長レコードを含むpayloadは `max_payload` 以下とする。revision 4はYM書き込みに対応し、revision 5で下表のPSGレコードを追加した。revision 1～3は旧試作形式。
+
+`22` はtype `00` の無応答バースト。payloadは `profile:u8=03 + sequence:u32 + records[1..max_records]`。各レコードはtagで形式を選び、整数はlittle-endianとする。
+
+| tag | record | 意味 |
+| --- | --- | --- |
+| `00`～`FD` | `wait:u8 + value:u8` | page 0 / `$2A` の DAC 値。tag 自体が 0～253 tick の wait |
+| `FE` | `FE + wait:u32 + value:u8` | page 0 / `$2A` の DAC 値、長い wait 用 |
+| `FF` | `FF + wait:u32 + page:u8 + register:u8 + value:u8` | page 0 / 1はYM2612 instance 0のレジスタ書き込み。revision 5のpage 2は `register=00` を指定し、`value` をSN76489の1個目に送る。 |
+
+waitは直前の順序付きイベントから今回までの時間差。最初のwaitは0とし、同時刻のwait 0や同一値も保持する。最初のsequenceは0、送信フレームごとにu32で1増やす。受信機はフレーム全体の長さ・件数・pageとPSGのregisterを検証してから全体を受理する。page 2は順序付きレコード内の割り当てで、即時 `50` のpageは0のまま。
+
+`23` は任意の診断照会、type `01`、空 payload。status の後に `profile:u8=03 + next_sequence:u32 + accepted_records:u32 + queued:u16 + free:u16 + missing_frames:u32` を返す。これは先行するバーストの解析後のスナップショットであり、物理 I/O の完了を保証しない。`queued + free = capacity`。ホストは通常再生中、各バーストや一定量ごとに照会・応答を待たず連続送信する。診断が必要な場合は再生停止後など、実時間の音に影響しない時点で照会できる。
+
+受信 FIFO の空きが足りないとき、受信機は当該フレームを保持し、空きができたら全体を順に受理する。再生を停止・fault にせず、受信側の一時停止は USB 等のトランスポート側のバックプレッシャーへ波及し得る。不正形式・古い sequence・他モード使用中のフレームは全体を未受理とし、無応答なのでホストが自動再送してはならない。先の sequence が到着した場合は欠落フレーム数を記録し、受理できる後続フレームから再開する。欠落部分やその時間の復元は保証しない。診断時に `23` の連番・受理数と送信数を照合できる。受理されたFM・DAC・PSGは共通FIFOで順番を維持する。切断・破損時のデータの受理は保証されない。
+
+キューが空でも fault とせず、最後の出力を保持して入力を待つ。空の間に予定時刻を過ぎた最初のイベントは到着後速やかに実行し、古い遅れを連続イベントへ持ち越さない。キューに先行データがある間は、待ち確認の微小な遅れが毎回累積しないよう共通の予定時刻から次を計算する。処理能力を超えて遅れた場合には残り待ちが短くなり得るが、書き込み順序は維持する。受信機は受理済みのイベントを保持する。未着データ、通信遅延、MAME の実時間からの遅れ、チップの物理バス処理時間により音の再現は保証されない。
+
+ND6 / ND6.1ではprofile 3の動作中、即時 `52` / `53` / `50` / `30`、profile 1・2との混在およびクロック変更を受け付けない。RESETはFIFO・sequence・時刻を初期化する。`23` は受理状況を照会する。
+
+## 11. 予約と拡張
 
 VGM要求ID表の未対応音源は、そのVGM用途のまま予約する。任意の制御や別音源へ番号を再利用しない。16bitアドレス・16bit値・メモリー転送等は別のレジスタプロファイルとして今後定義し、8bit形式へ無理に詰め込まない。
 
